@@ -19,7 +19,7 @@ jobs:
         run: mvn -B verify
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports
           path: '**/target/surefire-reports/'
@@ -31,7 +31,7 @@ jobs:
         working-directory: infra/terraform
     steps:
       - uses: actions/checkout@v5
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false
       - run: terraform validate
