@@ -1,0 +1,15 @@
+# Inventory accepts traffic only from order-service (and nothing else in the namespace).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: inventory-ingress
+spec:
+  podSelector:
+    matchLabels: {app: inventory-service}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: order-service}
+      ports:
+        - {port: 8080, protocol: TCP}

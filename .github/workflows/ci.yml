@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build and test both services
+        run: mvn -B verify
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-reports
+          path: '**/target/surefire-reports/'
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+
+  kubernetes-e2e:
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build images
+        run: |
+          docker build --build-arg SERVICE=order-service -t order-service:dev .
+          docker build --build-arg SERVICE=inventory-service -t inventory-service:dev .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: shop
+      - name: Load images into kind
+        run: |
+          kind load docker-image order-service:dev --name shop
+          kind load docker-image inventory-service:dev --name shop
+      - name: Validate the production overlay against the API server
+        run: kubectl apply --dry-run=server -k k8s/overlays/prod
+      - name: Deploy dev overlay
+        run: |
+          kubectl apply -k k8s/overlays/dev
+          kubectl -n shop-dev rollout status deploy/inventory-service --timeout=180s
+          kubectl -n shop-dev rollout status deploy/order-service --timeout=180s
+      - name: Smoke test and circuit breaker in the cluster
+        run: |
+          kubectl -n shop-dev port-forward svc/order-service 8080:80 > /dev/null 2>&1 &
+          kubectl -n shop-dev port-forward svc/inventory-service 8081:80 > /dev/null 2>&1 &
+          sleep 5
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST localhost:8080/api/orders \
+            -H 'Content-Type: application/json' -d '{"sku":"SKU-KEYBOARD","quantity":1}')
+          echo "order -> $code"; test "$code" = "201"
+
+          curl -sf -X POST localhost:8081/admin/chaos -H 'Content-Type: application/json' \
+            -d '{"failureRate":1.0,"latencyMs":0}'
+          for i in 1 2 3 4; do
+            curl -s -o /dev/null -w "order during outage -> %{http_code}\n" -X POST localhost:8080/api/orders \
+              -H 'Content-Type: application/json' -d '{"sku":"SKU-KEYBOARD","quantity":1}'
+          done
+          state=$(curl -s localhost:8080/actuator/health | jq -r '.components.circuitBreakers.details.inventory.details.state')
+          echo "breaker: $state"; test "$state" = "OPEN"
+
+          ready=$(kubectl -n shop-dev get deploy order-service -o jsonpath='{.status.readyReplicas}')
+          echo "order-service ready replicas during outage: $ready"; test "$ready" = "1"
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n shop-dev get pods -o wide
+          kubectl -n shop-dev describe pods | tail -60
+          kubectl -n shop-dev logs deploy/order-service --tail=80 || true

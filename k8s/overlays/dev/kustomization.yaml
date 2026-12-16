@@ -1,0 +1,21 @@
+# Local cluster (kind): one replica each, locally built images.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shop-dev
+resources:
+  - namespace.yaml
+  - ../../base
+images:
+  - {name: order-service, newTag: dev}
+  - {name: inventory-service, newTag: dev}
+patches:
+  - target: {kind: Deployment}
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: {kind: HorizontalPodAutoscaler, name: order-service}
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
