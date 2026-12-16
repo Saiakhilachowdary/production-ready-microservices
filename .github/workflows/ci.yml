@@ -53,7 +53,10 @@ jobs:
           kind load docker-image order-service:dev --name shop
           kind load docker-image inventory-service:dev --name shop
       - name: Validate the production overlay against the API server
-        run: kubectl apply --dry-run=server -k k8s/overlays/prod
+        # A server-side dry run doesn't create the namespace, so create it first.
+        run: |
+          kubectl create namespace shop
+          kubectl apply --dry-run=server -k k8s/overlays/prod
       - name: Deploy dev overlay
         run: |
           kubectl apply -k k8s/overlays/dev
